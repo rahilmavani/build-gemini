@@ -2,10 +2,10 @@
 
 import clsx from "clsx";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { Keyboard, Mic, Send, Undo2, Volume2, VolumeX, X, MessageCircle, Square } from "lucide-react";
+import { Keyboard, Mic, Send, Undo2, Volume2, VolumeX, X, MessageCircle } from "lucide-react";
 import type { Turn } from "@/lib/agent";
 import { api, useLiveEvents } from "@/lib/client";
-import { activeLive, startLive, type LiveHandle, type LiveState } from "@/lib/live";
+import { activeLive, primeAudio, startLive, type LiveHandle, type LiveState } from "@/lib/live";
 import { AnswerCards } from "./answer-cards";
 
 /**
@@ -54,11 +54,12 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
   const scroller = useRef<HTMLDivElement>(null);
   const mutedRef = useRef(false);
   const idle = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSpeech = useRef<{ text: string; lang: string } | null>(null);
 
   useEffect(() => {
     // Read the saved mute setting once on mount (localStorage is only available in the browser).
     try {
-      const m = localStorage.getItem("hb_muted") === "1";
+      const m = localStorage.getItem("hb_voice_muted") === "1";
       mutedRef.current = m;
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setMuted(m);
@@ -71,21 +72,26 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
     idle.current = setTimeout(() => handle.current?.stop(), 120_000);
   }, []);
 
-  /** Speak a reply that didn't come through the live tool (typed text, button taps, background results). */
-  const speakOut = useCallback((t: Turn) => {
-    if (mutedRef.current || !t.speech) return;
-    const lv = activeLive();
-    if (lv) { lv.sendText(`SAY: ${t.speech}`); return; }
-    if (!("speechSynthesis" in window)) return;
+  /** The browser's own voice: used when there is no live session, or when Gemini sent no audio. */
+  const speakBrowser = useCallback((text: string, lang: string) => {
+    if (mutedRef.current || !text || !("speechSynthesis" in window)) return;
     window.speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(t.speech);
-    u.lang = VOICE_LANG[t.lang] ?? "hi-IN";
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = VOICE_LANG[lang] ?? "hi-IN";
     const voices = window.speechSynthesis.getVoices();
     const v = voices.find((x) => x.lang === u.lang) ?? voices.find((x) => x.lang.startsWith(u.lang.slice(0, 2)));
     if (v) u.voice = v;
     u.rate = 1.02;
     window.speechSynthesis.speak(u);
   }, []);
+
+  /** Speak a reply that didn't come through the live tool (typed text, button taps, background results). */
+  const speakOut = useCallback((t: Turn) => {
+    if (mutedRef.current || !t.speech) return;
+    const lv = activeLive();
+    if (lv) { pendingSpeech.current = { text: t.speech, lang: t.lang }; lv.sendText(`SAY: ${t.speech}`); return; }
+    speakBrowser(t.speech, t.lang);
+  }, [speakBrowser]);
 
   const push = useCallback((t: Turn) => {
     lastLang.current = t.lang;
@@ -151,12 +157,15 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const startVoice = useCallback(async () => {
+    // Must happen inside the tap, before any await, or the browser keeps Gemini's voice silent.
+    const audio = primeAudio();
     window.speechSynthesis?.cancel();
     setOpen(true);
     setTyping(false);
     setHeard("");
     try {
       handle.current = await startLive({
+        audio,
         systemInstruction: SYSTEM,
         tools: [{
           name: "hisaab",
@@ -174,7 +183,15 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
           setHeard("");
           const t = await ask(text);
           push(t);
+          pendingSpeech.current = t.speech ? { text: t.speech, lang: t.lang } : null;
           return { speech: mutedRef.current ? "" : t.speech };
+        },
+        onTurnEnd: (spoke) => {
+          // If Gemini's audio didn't arrive for this reply, read it with the browser voice instead.
+          const p = pendingSpeech.current;
+          pendingSpeech.current = null;
+          if (!spoke && p) speakBrowser(p.text, p.lang);
+          setLive((s) => (s === "closed" ? s : "listening"));
         },
         onUserText: (text, final) => { touch(); setHeard(final ? "" : text); },
         onLevel: setLevel,
@@ -190,7 +207,7 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
       push({ id: crypto.randomUUID(), lang: "en", display: (e as Error).message, speech: "", cards: [], engine: "basic" });
       setTyping(true);
     }
-  }, [ask, push, touch]);
+  }, [ask, push, touch, speakBrowser]);
 
   const tapMic = () => {
     if (live === "connecting") return;
@@ -202,7 +219,7 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
     const m = !muted;
     setMuted(m);
     mutedRef.current = m;
-    try { localStorage.setItem("hb_muted", m ? "1" : "0"); } catch { /* ignore */ }
+    try { localStorage.setItem("hb_voice_muted", m ? "1" : "0"); } catch { /* ignore */ }
     if (m) { window.speechSynthesis?.cancel(); handle.current?.hush(); }
   };
 
@@ -254,7 +271,7 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
             <div ref={scroller} className="no-scrollbar min-h-0 flex-1 space-y-3 overflow-y-auto px-4 pb-40">
               {turns.length === 0 && !busy && !heard ? (
                 <div className="rounded-2xl bg-paper p-4 text-sm text-muted">
-                  {on ? "Boliye… try: “Aaj kitna aaya?”" : "Tap the mic and speak in Hindi, Hinglish or English. Try: “Aaj kitna aaya?”"}
+                  {on ? "I'm listening. Just speak, e.g. “Aaj kitna aaya?” or “Ramesh ko 200 udhaar likho”. I answer when you pause." : "Tap the mic and speak in Hindi, Hinglish or English. Try: “Aaj kitna aaya?”"}
                 </div>
               ) : null}
               {turns.map((t, i) => {
@@ -315,24 +332,37 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
         </div>
       ) : null}
 
-      {/* Live status pill */}
+      {/* Live status: no buttons to press, it answers when you pause */}
       {on && !typing ? (
-        <div className="rise absolute bottom-[96px] left-4 right-[88px] z-40 flex items-center gap-2 rounded-2xl bg-ink px-3.5 py-2.5 text-[13px] font-semibold text-white shadow-xl">
-          <span className={clsx("h-2 w-2 rounded-full", live === "speaking" ? "bg-brand-soft" : "animate-pulse bg-accent")} />
-          {live === "connecting" ? "Connecting to Gemini Live…" : live === "speaking" ? "Speaking… (just talk to interrupt)" : busy ? "Working on it…" : "Listening… bolo"}
+        <div className="rise absolute bottom-[90px] left-4 right-[88px] z-40 rounded-2xl bg-ink px-3.5 py-2.5 text-white shadow-xl">
+          <div className="flex items-center gap-2 text-[13px] font-semibold">
+            {live === "speaking" ? (
+              <span className="flex h-3 items-end gap-[2px]">{[0, 1, 2, 3].map((i) => <span key={i} className="dot w-[3px] rounded-full bg-brand-soft" style={{ height: `${6 + (i % 2) * 6}px` }} />)}</span>
+            ) : (
+              <span className={clsx("h-2.5 w-2.5 rounded-full", live === "listening" ? "animate-pulse bg-accent" : "bg-white/50")} />
+            )}
+            {live === "connecting" ? "Connecting to Gemini…"
+              : live === "thinking" || busy ? "Got it, working on it…"
+              : live === "speaking" ? "Speaking… talk anytime to interrupt"
+              : "Listening… just speak"}
+            {muted ? <span className="ml-auto rounded bg-white/15 px-1.5 py-0.5 text-[10px]">voice muted</span> : null}
+          </div>
+          <div className="mt-0.5 text-[11px] text-white/60">
+            {live === "listening" ? "I reply as soon as you pause. No need to tap anything." : live === "connecting" ? "Allow the mic if asked." : "Tap the mic to end the conversation."}
+          </div>
         </div>
       ) : null}
 
       {/* Floating mic */}
       <button
         onClick={tapMic}
-        aria-label={on ? "Stop voice" : "Speak"}
+        aria-label={on ? "End conversation" : "Speak"}
         className={clsx(
           "absolute bottom-[84px] right-4 z-40 flex h-[60px] w-[60px] items-center justify-center rounded-full text-white shadow-[0_10px_24px_-6px_rgba(15,110,95,0.7)] transition-colors",
-          on ? "bg-accent" : busy ? "bg-brand-ink" : "bg-brand",
+          live === "listening" ? "bg-accent" : on ? "bg-ink" : busy ? "bg-brand-ink" : "bg-brand",
         )}
       >
-        {on && live !== "connecting" ? (
+        {live === "listening" ? (
           <>
             <span className="pulse-ring absolute inset-0 rounded-full bg-accent" />
             <span className="absolute inset-0 rounded-full bg-accent/40 transition-transform duration-75" style={{ transform: `scale(${scale + 0.15})` }} />
@@ -341,7 +371,7 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
         {live === "connecting" ? (
           <span className="flex gap-0.5"><span className="dot h-1.5 w-1.5 rounded-full bg-white" /><span className="dot h-1.5 w-1.5 rounded-full bg-white" /><span className="dot h-1.5 w-1.5 rounded-full bg-white" /></span>
         ) : on ? (
-          <Square size={20} className="relative" fill="currentColor" />
+          <X size={24} className="relative" />
         ) : (
           <Mic size={26} className="relative" />
         )}

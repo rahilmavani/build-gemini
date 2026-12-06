@@ -37,6 +37,7 @@ export function LiveCall({ callId, onClose }: { callId: number; onClose: () => v
   const [err, setErr] = useState("");
   const [level, setLevel] = useState(0);
   const [saved, setSaved] = useState(false);
+  const [greeted, setGreeted] = useState(false);
   const h = useRef<LiveHandle | null>(null);
   const done = useRef(false);
   const started = useRef(false);
@@ -85,7 +86,7 @@ export function LiveCall({ callId, onClose }: { callId: number; onClose: () => v
             return { error: "unknown tool" };
           },
           onUserText: (text, final) => { if (final) void post({ action: "line", role: "customer", text }); },
-          onModelText: (text, final) => { if (final) void post({ action: "line", role: "agent", text }); },
+          onModelText: (text, final) => { setGreeted(true); if (final) void post({ action: "line", role: "agent", text }); },
           onLevel: setLevel,
           onState: setState,
           onError: setErr,
@@ -120,7 +121,7 @@ export function LiveCall({ callId, onClose }: { callId: number; onClose: () => v
           <div className="mt-2 text-lg font-bold">{brief?.customer ?? "Calling…"}</div>
           <div className="text-xs text-muted">
             {brief ? `${brief.amount} due${brief.days ? ` · ${brief.days} days` : ""} · ` : ""}
-            {state === "connecting" ? "Connecting…" : state === "speaking" ? "Hisaab AI is speaking" : state === "listening" ? "Your turn: answer as the customer" : saved ? "Call saved" : "Call ended"}
+            {state === "connecting" || (state !== "closed" && !greeted && state !== "speaking") ? "Calling…" : state === "speaking" ? "Hisaab AI is speaking" : state === "listening" ? "Your turn: answer as the customer" : saved ? "Call saved" : "Call ended"}
           </div>
           <div className="mt-1 text-[11px] text-muted">Gemini Live plays the shop&apos;s caller. You talk as the customer.</div>
           {err ? <div className="mt-2 rounded-lg bg-danger-soft px-3 py-1.5 text-xs text-danger">{err}</div> : null}

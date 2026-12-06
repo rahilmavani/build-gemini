@@ -22,9 +22,25 @@ export interface LiveOptions {
   voice?: string;
   /** Sent right after connecting, e.g. to make the caller speak first. */
   kickoff?: string;
+  /** Audio contexts made in the click handler (see primeAudio). */
+  audio?: LiveAudio;
+  /** A model turn ended; `spoke` is false when no audio came back for it. */
+  onTurnEnd?: (spoke: boolean) => void;
 }
 
-export type LiveState = "connecting" | "listening" | "speaking" | "closed";
+export type LiveState = "connecting" | "listening" | "thinking" | "speaking" | "closed";
+
+export interface LiveAudio { mic: AudioContext; out: AudioContext }
+
+/** Call this synchronously inside the tap/click handler, before any await: browsers only let audio
+ * start from a user gesture, otherwise Gemini's voice stays silent. */
+export function primeAudio(): LiveAudio {
+  const mic = new AudioContext();
+  const out = new AudioContext();
+  void mic.resume().catch(() => {});
+  void out.resume().catch(() => {});
+  return { mic, out };
+}
 
 export interface LiveHandle {
   /** Ask the model to say something (an app message, not the user). */
@@ -94,8 +110,9 @@ export async function startLive(o: LiveOptions): Promise<LiveHandle> {
     throw new Error("Mic permission is needed for voice. Allow the mic, or type instead.");
   }
 
-  const micCtx = new AudioContext();
-  const outCtx = new AudioContext();
+  const micCtx = o.audio?.mic ?? new AudioContext();
+  const outCtx = o.audio?.out ?? new AudioContext();
+  await Promise.all([micCtx.resume(), outCtx.resume()]).catch(() => {});
   await micCtx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: "application/javascript" })));
   const src = micCtx.createMediaStreamSource(stream);
   const node = new AudioWorkletNode(micCtx, "hb-mic");
@@ -110,6 +127,7 @@ export async function startLive(o: LiveOptions): Promise<LiveHandle> {
   const playing = new Set<AudioBufferSourceNode>();
   let userText = "";
   let modelText = "";
+  let turnAudio = false;
 
   const hush = () => {
     playing.forEach((s) => { try { s.stop(); } catch { /* already */ } });
@@ -118,6 +136,8 @@ export async function startLive(o: LiveOptions): Promise<LiveHandle> {
   };
 
   const play = (b64: string, mime: string) => {
+    turnAudio = true;
+    if (outCtx.state === "suspended") void outCtx.resume().catch(() => {});
     const rate = Number(mime.match(/rate=(\d+)/)?.[1] ?? 24000);
     const pcm = fromBase64(b64);
     if (!pcm.length) return;
@@ -169,13 +189,16 @@ export async function startLive(o: LiveOptions): Promise<LiveHandle> {
     if (sc?.turnComplete || sc?.interrupted) {
       if (userText.trim()) o.onUserText?.(userText.trim(), true);
       if (modelText.trim()) o.onModelText?.(modelText.trim(), true);
+      if (sc.turnComplete) o.onTurnEnd?.(turnAudio);
       userText = "";
       modelText = "";
+      turnAudio = false;
     }
     const calls = m.toolCall?.functionCalls ?? [];
     if (calls.length) {
       // The person's words so far belong to this turn; flush them before acting.
       if (userText.trim()) { o.onUserText?.(userText.trim(), true); userText = ""; }
+      o.onState?.("thinking");
       const responses = await Promise.all(calls.map(async (c) => {
         let response: Record<string, unknown>;
         try {
