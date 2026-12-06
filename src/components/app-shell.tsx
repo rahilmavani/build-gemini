@@ -12,7 +12,7 @@ import { Spinner } from "./ui";
 export interface Me {
   user: { id: number; name: string; role: "owner" | "staff" };
   shop: { name: string; upi: string; city: string };
-  features: { ai: boolean; live: boolean; email: boolean };
+  features: { ai: boolean; live: boolean; phone: boolean; email: boolean };
   clock: { offset_days: number; now: number };
 }
 

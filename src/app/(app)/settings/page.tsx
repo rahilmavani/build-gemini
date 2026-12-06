@@ -81,7 +81,7 @@ export default function SettingsPage() {
             <Card>
               {feature(me.features.live, "Gemini Live voice (listen + speak)", "GEMINI_API_KEY not set. Voice is off; type instead.")}
               {feature(me.features.ai, "Gemini understanding", "GEMINI_API_KEY not set. Running in basic mode: understands common Hindi/Hinglish/English phrases.")}
-              {feature(me.features.live, "AI reminder calls on Gemini Live", "Needs GEMINI_API_KEY. Batch reminders play as on-screen demo calls.")}
+              {feature(me.features.phone, "Real phone reminder calls (Gemini Live over Twilio)", me.features.live ? "Twilio not set up: reminder calls run in the browser, you answer as the customer." : "Needs GEMINI_API_KEY and Twilio settings.")}
               {feature(me.features.email, "Email (Resend)", "RESEND_API_KEY not set. Bills are sent on WhatsApp.")}
             </Card>
 

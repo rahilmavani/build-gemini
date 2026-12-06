@@ -8,15 +8,19 @@ import { customerPayLink, merchantUpi, upiUri } from "./bills";
 import { emailConfigured, emailFor, paymentEmailHtml, qrAttachment, sendEmail } from "./email";
 import { inr } from "./money";
 import { istDayStart, istHour, istWeekday, fmtDate } from "./time";
+import { dialNumber, phoneConfigured, placePhoneCall } from "./phone";
+import { aiConfigured } from "./ai";
 
 /**
  * Reminder calls to customers and quote calls to suppliers.
  *
- * Two kinds of customer call:
- *  - "live": a real voice conversation run by Gemini Live in the browser. The shop's AI caller speaks,
- *    the person at the laptop answers as the customer, and the caller saves the outcome through tools
- *    (promise date, payment link). Transcript lines stream in as they are spoken.
- *  - "demo": a scripted conversation that plays on screen, used for batches ("sabko yaad dila do").
+ * Customer reminder calls are real conversations run by Gemini Live:
+ *  - "phone": a real phone call over Twilio (see lib/phone.ts and bridge/call-bridge.mjs). Batch
+ *    reminders ("sabko yaad dila do") ring one after another, since a trial line rings one test phone.
+ *  - "live": when no phone line is set up, the same caller runs in the browser and the person at the
+ *    laptop answers as the customer.
+ *  - "demo": a scripted conversation, only when there is no Gemini key at all.
+ * Supplier quote calls stay simulated (lib/suppliers.ts).
  */
 
 export type CallKind = "customer" | "supplier";
@@ -68,28 +72,78 @@ export function finishCall(id: number, patch: { status: string; outcome?: string
     emit({ type: "bill", id: c.bill_id });
   }
   emit({ type: "call", id, status: patch.status });
+  if (ENDED.includes(patch.status)) setTimeout(dialNext, 1500);
 }
 
 // ---------------------------------------------------------------------------
 // Customer reminder calls
 // ---------------------------------------------------------------------------
 
-export async function callCustomer(customerId: number, opts: { billId?: number | null; live?: boolean } = {}): Promise<number> {
+/** How a customer call will run right now. `browser` means the screen that asked can host an in-browser call. */
+export function callMode(browser: boolean): "phone" | "live" | "demo" {
+  if (phoneConfigured() && aiConfigured()) return "phone";
+  if (browser && aiConfigured()) return "live";
+  return "demo";
+}
+
+export async function callCustomer(customerId: number, opts: { billId?: number | null; browser?: boolean } = {}): Promise<{ id: number; mode: string }> {
   const c = getCustomer(customerId);
   if (!c) throw new Error("Customer not found");
   const due = customerDue(customerId);
   const amount = opts.billId
     ? one<{ total_paise: number }>("select total_paise from bills where id = ?", opts.billId)?.total_paise ?? 0
     : due?.total_paise ?? 0;
+  const mode = callMode(Boolean(opts.browser));
+  // One phone line: if a phone call is already live, this one waits its turn.
+  const busy = mode === "phone" && Boolean(one("select 1 from calls where mode = 'phone' and status in ('ringing','talking')"));
   const token = "ct_" + crypto.randomBytes(12).toString("base64url");
   const { id } = run(
     `insert into calls (kind, customer_id, bill_id, amount_paise, status, mode, call_token, created_at)
-     values ('customer', ?, ?, ?, 'ringing', ?, ?, ?)`,
-    customerId, opts.billId ?? null, amount, opts.live ? "live" : "demo", token, now(),
+     values ('customer', ?, ?, ?, ?, ?, ?, ?)`,
+    customerId, opts.billId ?? null, amount, busy ? "queued" : "ringing", mode, token, now(),
   );
-  emit({ type: "call", id, status: "ringing" });
-  if (!opts.live) runDemoCustomerCall(id, c.id, c.name, amount, due?.oldest_days ?? 0);
-  return id;
+  emit({ type: "call", id, status: busy ? "queued" : "ringing" });
+  if (mode === "phone" && !busy) await dial(id);
+  if (mode === "demo") runDemoCustomerCall(id, c.id, c.name, amount, due?.oldest_days ?? 0);
+  return { id, mode };
+}
+
+async function dial(callId: number): Promise<void> {
+  const call = one<CallRow>("select * from calls where id = ?", callId);
+  const c = call?.customer_id ? getCustomer(call.customer_id) : undefined;
+  if (!call || !c) return;
+  const to = dialNumber(c.name, c.phone);
+  if (!to) { finishCall(callId, { status: "failed", summary: "No phone number" }); return; }
+  try {
+    const r = await placePhoneCall(callId, to);
+    run("update calls set attempt_id = ?, status = 'ringing', summary = ? where id = ?", r.sid, `Ringing ${r.to}`, callId);
+    emit({ type: "call", id: callId, status: "ringing" });
+  } catch (e) {
+    finishCall(callId, { status: "failed", summary: (e as Error).message.slice(0, 200) });
+  }
+}
+
+/** When a phone call ends, ring the next one in the queue. */
+function dialNext(): void {
+  if (one("select 1 from calls where mode = 'phone' and status in ('ringing','talking')")) return;
+  const next = one<{ id: number }>("select id from calls where mode = 'phone' and status = 'queued' order by id limit 1");
+  if (next) void dial(next.id);
+}
+
+/** Twilio's call status callback, relayed by the bridge. */
+export function phoneStatus(callId: number, status: string): void {
+  const call = one<CallRow>("select * from calls where id = ?", callId);
+  if (!call || ENDED.includes(call.status)) return;
+  if (status === "in-progress" || status === "answered") {
+    run("update calls set status = 'talking', summary = null where id = ?", callId);
+    emit({ type: "call", id: callId, status: "talking" });
+  } else if (["no-answer", "busy", "canceled"].includes(status)) {
+    finishCall(callId, { status: "no_answer", outcome: "no_answer", summary: status === "busy" ? "Line busy. Try again later." : "No answer. Try again in 3 hours." });
+  } else if (status === "failed") {
+    finishCall(callId, { status: "failed", summary: "Call failed (check the number or Twilio settings)." });
+  } else if (status === "completed") {
+    endLiveCall(callId);
+  }
 }
 
 const NOT_A_NAME = new Set(["hotel", "shree", "shri", "sri", "om", "the", "new", "cafe", "restaurant", "mr", "mrs", "ms", "dr"]);
@@ -117,7 +171,7 @@ export function liveCallBrief(callId: number) {
   const bill = call.bill_id ? one<{ number: string }>("select number from bills where id = ?", call.bill_id)?.number ?? null : null;
   const t = istDayStart(today());
   return {
-    call_id: call.id, status: call.status, customer: c.name, salutation: salutation(c.name), shop: getSetting("shop_name"),
+    call_id: call.id, status: call.status, mode: call.mode, customer: c.name, salutation: salutation(c.name), shop: getSetting("shop_name"),
     amount: inr(call.amount_paise ?? 0), amount_spoken: spokenAmount(call.amount_paise ?? 0), days: due?.oldest_days ?? 0,
     bill, email_on_file: Boolean(emailFor(c.email)), today: new Date(t + 5.5 * 3600_000).toISOString().slice(0, 10),
     weekday: ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][istWeekday(now())],

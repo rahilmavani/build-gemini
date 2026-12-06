@@ -19,8 +19,9 @@ export const POST = route<P<{ id: string; action: string }>>("user", async (req,
       await requireOwner();
       if (!b.customer_id) return Response.json({ error: "This bill has no customer" }, { status: 400 });
       if (!withinCallHours()) return Response.json({ error: "Outside calling hours" }, { status: 400 });
-      const { live } = await body<{ live?: boolean }>(req);
-      return { call_id: await callCustomer(b.customer_id, { billId: id, live: Boolean(live) }), live: Boolean(live) };
+      const { browser } = await body<{ browser?: boolean }>(req);
+      const c = await callCustomer(b.customer_id, { billId: id, browser: Boolean(browser) });
+      return { call_id: c.id, mode: c.mode };
     }
   }
   return Response.json({ error: "Unknown action" }, { status: 404 });

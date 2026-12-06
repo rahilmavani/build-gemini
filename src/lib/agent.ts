@@ -620,11 +620,11 @@ async function execute(action: Action, ctx: Ctx, intent: Intent): Promise<Turn> 
     }
     case "remind": {
       const ids: number[] = [];
-      for (const cid of action.customerIds) ids.push(await callCustomer(cid));
+      for (const cid of action.customerIds) ids.push((await callCustomer(cid)).id);
       return reply(ctx, say("calls_started", tl), [{ type: "calls", title: "Reminder calls", ids }]);
     }
     case "call": {
-      const id = await callCustomer(action.customerId);
+      const { id } = await callCustomer(action.customerId);
       return reply(ctx, say("calls_started", tl), [{ type: "calls", title: "Reminder call", ids: [id] }]);
     }
     case "quotes": {

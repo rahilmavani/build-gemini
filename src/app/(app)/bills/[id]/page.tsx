@@ -31,9 +31,9 @@ export default function BillPage({ params }: { params: Promise<{ id: string }> }
     setBusy(true);
     setMsg("");
     try {
-      const r = await api<{ whatsapp_url?: string; emailed?: boolean; note?: string; call_id?: number }>(`/api/bills/${b.id}/${action}`, action === "call" ? { body: { live: true } } : { method: "POST" });
+      const r = await api<{ whatsapp_url?: string; emailed?: boolean; note?: string; call_id?: number; mode?: string }>(`/api/bills/${b.id}/${action}`, action === "call" ? { body: { browser: true } } : { method: "POST" });
       if (r.whatsapp_url) window.open(r.whatsapp_url, "_blank");
-      if (r.call_id) { setCallIds((c) => [r.call_id!, ...c]); setLiveCall(r.call_id); }
+      if (r.call_id) { setCallIds((c) => [r.call_id!, ...c]); if (r.mode === "live") setLiveCall(r.call_id); else if (r.mode === "phone") setMsg("Calling their phone now. Gemini is talking to them."); }
       if (r.note) setMsg(r.note);
       else if (action === "email") setMsg(r.emailed ? "Email sent." : "Email ready.");
       else if (action === "remind") setMsg("Reminder sent.");

@@ -12,6 +12,7 @@ import { useMe } from "@/components/app-shell";
 import { useAssistant } from "@/components/assistant";
 import { PaymentsList } from "@/components/payments";
 import { LiveCall } from "@/components/live-call";
+import { CallList } from "@/components/calls";
 import { Avatar, Badge, Button, Card, Empty, Input, Label, PageHeader, SectionTitle, Spinner, Stat, StatusBadge } from "@/components/ui";
 
 export default function CustomerPage({ params }: { params: Promise<{ id: string }> }) {
@@ -26,6 +27,7 @@ export default function CustomerPage({ params }: { params: Promise<{ id: string 
   const [amount, setAmount] = useState("");
   const [msg, setMsg] = useState("");
   const [liveCall, setLiveCall] = useState<number | null>(null);
+  const [phoneCall, setPhoneCall] = useState<number | null>(null);
 
   if (!p) return <><PageHeader title="Customer" back="/customers" /><Spinner /></>;
   const c = p.customer;
@@ -40,8 +42,9 @@ export default function CustomerPage({ params }: { params: Promise<{ id: string 
   const call = async () => {
     setMsg("");
     try {
-      const r = await api<{ call_id: number }>(`/api/customers/${c.id}/call`, { body: { live: true } });
-      setLiveCall(r.call_id);
+      const r = await api<{ call_id: number; mode: string }>(`/api/customers/${c.id}/call`, { body: { browser: true } });
+      if (r.mode === "live") setLiveCall(r.call_id);
+      else { setPhoneCall(r.call_id); setMsg(r.mode === "phone" ? "Calling their phone now. Gemini is talking to them." : "Calling (demo)."); }
     } catch (e) { setMsg((e as Error).message); }
   };
   const remindWa = () => {
@@ -96,11 +99,12 @@ export default function CustomerPage({ params }: { params: Promise<{ id: string 
           </div>
           {due.total_paise > 0 ? (
             <div className="mt-2 flex gap-2">
-              {owner ? <Button size="sm" onClick={call} disabled={!c.phone || !!c.do_not_call}><Phone size={14} /> AI call (Gemini Live)</Button> : null}
+              {owner ? <Button size="sm" onClick={call} disabled={!c.phone || !!c.do_not_call}><Phone size={14} /> AI call</Button> : null}
               <Button size="sm" variant="outline" onClick={remindWa} disabled={!c.phone}><MessageCircle size={14} /> WhatsApp reminder</Button>
             </div>
           ) : null}
           {msg ? <div className="mt-2 text-xs text-brand-ink">{msg}</div> : null}
+          {phoneCall ? <div className="mt-3"><CallList ids={[phoneCall]} /></div> : null}
         </Card>
 
         <div className="mt-3 grid grid-cols-2 gap-2.5">
