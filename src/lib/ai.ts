@@ -4,7 +4,7 @@ import { all } from "./db";
 import { INTENT_KINDS, type Intent } from "./intent";
 import { LANG_NAMES, type Lang } from "./lang";
 import type { Said } from "./replies";
-import { gemini, geminiKey, textModel } from "./gemini";
+import { gemini, geminiKey, textModels } from "./gemini";
 
 /**
  * Gemini reads what the owner said and turns it into one structured intent. It never writes numbers
@@ -32,9 +32,9 @@ function strictSchema(schema: z.ZodType): Record<string, unknown> {
   return close(z.toJSONSchema(schema)) as Record<string, unknown>;
 }
 
-async function structured<T>(system: string, user: string, schema: z.ZodType<T>): Promise<T | null> {
+async function structured<T>(system: string, user: string, schema: z.ZodType<T>, model = textModels()[0]): Promise<T | null> {
   const res = await gemini().models.generateContent({
-    model: textModel(),
+    model,
     contents: user,
     config: {
       systemInstruction: system,
@@ -119,15 +119,15 @@ Customers: ${customers.map((c) => c.name).join(", ")}.`;
 export async function parseWithGemini(text: string, context: string | null): Promise<{ intent: Intent; lang: Lang } | null> {
   if (!aiConfigured()) return null;
   const user = context ? `The app just asked: "${context}"\nOwner said: ${text}` : `Owner said: ${text}`;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (const model of textModels()) {
     try {
-      const out = await structured(systemPrompt(), user, IntentSchema);
+      const out = await structured(systemPrompt(), user, IntentSchema, model);
       if (!out) continue;
       const { lang, ...rest } = out;
       return { intent: rest as Intent, lang: lang as Lang };
     } catch (e) {
       const msg = (e as Error).message;
-      console.error("Gemini parse failed", msg.slice(0, 300));
+      console.error(`Gemini parse failed on ${model}`, msg.slice(0, 300));
       if (/API key|PERMISSION_DENIED|401|403/.test(msg)) return null;
     }
   }
