@@ -107,7 +107,11 @@ export async function handleUtterance(user: User, text: string): Promise<Turn> {
   let intent: Intent | null = null;
   if (["yes", "no", "undo"].includes(quick.kind) && clean.split(/\s+/).length <= 6) intent = quick;
 
-  if (!intent && pending?.kind === "choose") {
+  // Only a short reply can answer the open question. A full sentence ("2 kilo cheeni, Verma ji ke liye")
+  // is a new command, so it goes to the model instead of being matched against the options or read as a price.
+  const shortReply = clean.split(/\s+/).length <= 4;
+
+  if (!intent && shortReply && pending?.kind === "choose") {
     const picked = pickOption(clean, pending.options);
     if (picked) {
       setPending(user.id, null);
@@ -115,7 +119,12 @@ export async function handleUtterance(user: User, text: string): Promise<Turn> {
       return withTiming(await build({ ...pending.intent, customer: picked.name }, ctx, picked.id), clean, pending.intent, started);
     }
   }
-  if (!intent && pending?.kind === "price") {
+  // A price answer is just a number with an optional unit ("45", "saade teen sau rupaye kilo").
+  const priceOnly = normalise(clean)
+    .replace(/[\d.,₹]+/g, " ")
+    .replace(/\b(rs|rupaye|rupay|rupees?|ka|ki|ke|per|ek|kilo|kg|litre|liter|l|packet|piece|pc|dozen|bas|sirf|hai)\b/g, " ")
+    .trim() === "";
+  if (!intent && priceOnly && pending?.kind === "price") {
     const n = Number(normalise(clean).match(/\d+(\.\d+)?/)?.[0]);
     if (n > 0) {
       setPending(user.id, null);
