@@ -76,7 +76,7 @@ Without Docker: `npm install && npm run dev`. This needs Node 22.13+ or 24 becau
   2. Gemini Live calls the `hisaab` tool with the owner's words.
   3. `/api/agent` runs the shop's agent: **Gemini** structured output turns the words into an intent, then the agent checks permissions, confirms, acts, and fills a reply template with real numbers.
   4. Gemini Live speaks the reply.
-- **AI calls:** a Gemini Live session with the caller's brief, plus the tools `send_payment_link` and `save_outcome`. Batch reminders and supplier calls play as on-screen demo calls.
+- **Phone calls:** the app asks Twilio to ring the customer. Twilio streams the call audio (8 kHz μ-law) to `bridge/call-bridge.mjs`, which converts it and talks to Gemini Live, and plays Gemini's voice back into the call. Gemini's tools `send_payment_link` and `save_outcome` update the app. When the customer talks over Gemini, its audio is cut.
 - **Live updates:** server-sent events (`/api/events`) refresh every open screen.
 - **Background jobs:** recurring bills go out 3 days ahead. Bills become overdue after the grace days, with one reminder.
 
@@ -87,7 +87,10 @@ src/
   lib/ai.ts         Gemini intent parser and checked translation
   lib/agent.ts      one sentence → one confirmed action, with guardrails, approvals and undo
   lib/parse.ts      built-in parser (no key)
-  lib/calls.ts      reminder calls (Gemini Live or demo)
+  lib/calls.ts      reminder calls (phone, browser, or demo) and the call queue
+  lib/phone.ts      places Twilio calls
+  lib/caller.ts     the Gemini caller's instructions and tools
+  bridge/call-bridge.mjs     Twilio media stream <-> Gemini Live
   lib/suppliers.ts  parallel supplier calls and rate comparison
   components/assistant.tsx   mic + live session + reply sheet
   components/live-call.tsx   Gemini Live AI reminder call
